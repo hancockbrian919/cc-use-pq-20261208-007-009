@@ -9,7 +9,8 @@
   "scripts": {
     "build": "node src/cli.js build",
     "test": "node --test --test-concurrency=1 tests/*.test.js",
-    "acceptance": "node src/cli.js audit"
+    "acceptance": "node src/cli.js audit",
+    "crowd": "node src/cli.js crowd --config fixtures/community.json"
   },
   "dependencies": {
     "playwright-core": "1.56.0",

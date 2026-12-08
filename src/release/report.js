@@ -18,6 +18,7 @@ export async function saveReport(directory, report) {
 }
 
 export function formatReport(report) {
+  if (report.kind === 'crowd') return formatCrowdReport(report);
   const lines = ['Opportunity pool browser performance audit', ''];
   for (const result of report.results) {
     lines.push(result.build.variant + ' ' + result.build.id, result.passed ? 'PASS' : 'FAIL');
@@ -49,4 +50,37 @@ export function formatReport(report) {
 function formatCheck(check) {
   return '  ' + (check.passed ? 'PASS' : 'FAIL') + ' ' + check.metric + ' ' +
     check.actual.toFixed(2) + ' / ' + check.limit + ' ' + check.unit;
+}
+
+function formatLoad(load) {
+  return 'load: ' + load.users + ' users, ' + load.orderCount + ' orders, capacity ' +
+    (load.detailConcurrency ?? 'unbounded') +
+    (load.detailTimeoutMs ? ', timeout ' + load.detailTimeoutMs + 'ms' : '') +
+    (load.userSectors.length ? ', sectors ' + load.userSectors.join('/') : '');
+}
+
+function formatCrowdReport(report) {
+  const lines = ['Opportunity pool shared-service community load audit', ''];
+  for (const result of report.results) {
+    lines.push(result.build.variant + ' ' + result.build.id, result.passed ? 'PASS' : 'FAIL');
+    for (const check of result.assetChecks) lines.push(formatCheck(check));
+    for (const sample of result.scenarios) {
+      lines.push('Scenario ' + sample.scenario.name + ' (Chromium ' + sample.browserVersion + ')');
+      lines.push('  ' + formatLoad(sample.load));
+      for (const check of sample.checks) lines.push(formatCheck(check));
+    }
+    lines.push('');
+  }
+  if (report.comparison) {
+    lines.push('Candidate minus baseline',
+      'Initial gzip bytes: ' + report.comparison.initialGzipDelta,
+      'Total script bytes: ' + report.comparison.totalScriptDelta);
+    for (const difference of report.comparison.differences) {
+      lines.push(difference.name);
+      for (const [metric, delta] of Object.entries(difference.p90Delta)) {
+        lines.push('  ' + metric + ' ' + delta.toFixed(2));
+      }
+    }
+  }
+  return lines.join('\n') + '\n';
 }

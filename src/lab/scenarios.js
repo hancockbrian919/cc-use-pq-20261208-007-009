@@ -9,6 +9,11 @@ function number(value, min, max, field, integer = true) {
   return value;
 }
 
+function optionalInteger(value, min, max, field) {
+  if (value === undefined || value === null) return null;
+  return number(value, min, max, field);
+}
+
 export function validateScenario(value) {
   if (!value || typeof value !== 'object' ||
       !/^[a-z][a-z0-9-]{0,49}$/.test(value.name)) {
@@ -24,6 +29,17 @@ export function validateScenario(value) {
   if (value.actions[0] !== 'filter') {
     throw new Error('scenario needs a filter phase first');
   }
+  let userSectors;
+  if (value.userSectors === undefined) {
+    userSectors = sector ? [sector] : [];
+  } else if (!Array.isArray(value.userSectors) || value.userSectors.length === 0 ||
+             value.userSectors.length > 4 ||
+             value.userSectors.some(item => !allowedSectors.has(item)) ||
+             new Set(value.userSectors).size !== value.userSectors.length) {
+    throw new Error('invalid scenario userSectors');
+  } else {
+    userSectors = [...value.userSectors];
+  }
   return Object.freeze({
     name: value.name,
     orderCount: number(value.orderCount, 8, 12000, 'orderCount'),
@@ -38,7 +54,21 @@ export function validateScenario(value) {
     },
     samples: number(value.samples ?? 1, 1, 5, 'samples'),
     detailDelayMs: number(value.detailDelayMs ?? 0, 0, 3000, 'detailDelayMs'),
+    // Shared-service community load parameters.
+    users: number(value.users ?? 1, 1, 12, 'users'),
+    detailConcurrency: optionalInteger(value.detailConcurrency, 1, 32, 'detailConcurrency'),
+    detailTimeoutMs: optionalInteger(value.detailTimeoutMs, 50, 60000, 'detailTimeoutMs'),
+    userSectors,
   });
+}
+
+// Deterministic per-user filter sector so each browser context keeps an
+// independent, verifiable selection when several entrepreneurs browse together.
+export function userSector(scenario, userIndex) {
+  if (!Array.isArray(scenario.userSectors) || scenario.userSectors.length === 0) {
+    return '';
+  }
+  return scenario.userSectors[userIndex % scenario.userSectors.length];
 }
 
 export function validateScenarios(values) {
@@ -75,5 +105,35 @@ export const defaultScenarios = [
     cpuRate: 3,
     viewport: {width: 390, height: 844},
     samples: 2,
+  },
+];
+
+// Default community acceptance: one light-load batch (capacity exceeds users,
+// no queueing) and one contended batch where arrivals must queue.
+export const defaultCrowdScenarios = [
+  {
+    name: 'community-light',
+    orderCount: 320,
+    actions: ['filter', 'detail'],
+    latencyMs: 15,
+    bandwidthKbps: 10000,
+    samples: 1,
+    users: 3,
+    detailConcurrency: 4,
+    detailDelayMs: 120,
+    userSectors: ['culture', 'industry', 'commerce'],
+  },
+  {
+    name: 'community-queue',
+    orderCount: 480,
+    actions: ['filter', 'detail'],
+    latencyMs: 15,
+    bandwidthKbps: 10000,
+    samples: 1,
+    users: 6,
+    detailConcurrency: 2,
+    detailDelayMs: 240,
+    detailTimeoutMs: 2600,
+    userSectors: ['culture', 'industry', 'commerce', 'public'],
   },
 ];

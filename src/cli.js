@@ -1,9 +1,10 @@
 import {promises as fs} from 'node:fs';
 import {parseArgs} from 'node:util';
 import {auditMarket} from './release/audit.js';
+import {auditCrowd} from './release/crowd-audit.js';
 import {buildMarket, buildSummary} from './build/artifacts.js';
 import {serveBuild} from './lab/server.js';
-import {defaultScenarios, validateScenario} from './lab/scenarios.js';
+import {defaultScenarios, defaultCrowdScenarios, validateScenario} from './lab/scenarios.js';
 import {formatReport} from './release/report.js';
 import {readReport, reevaluateReport} from './release/replay.js';
 
@@ -20,7 +21,7 @@ const {positionals, values} = parseArgs({
 
 async function run() {
   const [command] = positionals;
-  if (positionals.length !== 1) throw new Error('expected build, serve, audit or review');
+  if (positionals.length !== 1) throw new Error('expected build, serve, audit, crowd or review');
   if (command === 'build') {
     const variant = values.variant ?? 'split';
     const manifest = await buildMarket(values.output ?? 'dist/' + variant, variant);
@@ -43,6 +44,17 @@ async function run() {
     console.log(formatReport(report));
     console.log('Report saved to ' + location);
     if (!report.passed) process.exitCode = 2;
+  } else if (command === 'crowd') {
+    const config = values.config ? JSON.parse(await fs.readFile(values.config, 'utf8')) : {};
+    const {report, location} = await auditCrowd({
+      scenarios: config.scenarios ?? defaultCrowdScenarios,
+      budgets: config.budgets,
+      variants: values.variant ? [values.variant] : undefined,
+      output: values.output ?? 'reports',
+    });
+    console.log(formatReport(report));
+    console.log('Report saved to ' + location);
+    if (!report.passed) process.exitCode = 2;
   } else if (command === 'review') {
     if (!values.report) throw new Error('report path required');
     const stored = await readReport(values.report);
@@ -51,7 +63,7 @@ async function run() {
     console.log(formatReport(result));
     if (!result.passed) process.exitCode = 2;
   } else {
-    throw new Error('unknown command ' + command);
+    throw new Error('unknown command ' + command + ' (expected build, serve, audit, crowd or review)');
   }
 }
 

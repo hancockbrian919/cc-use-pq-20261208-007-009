@@ -2,9 +2,9 @@ import http from 'node:http';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {gzipSync} from 'node:zlib';
-import {setTimeout as delay} from 'node:timers/promises';
 import {generateOrders, orderDetail} from '../market/catalog.js';
 import {readBuild} from '../build/artifacts.js';
+import {DetailGate, cancellableDelay} from './gate.js';
 
 const mimeTypes = {
   document: 'text/html; charset=utf-8',
@@ -54,8 +54,10 @@ export async function serveBuild(root, scenario) {
   }
   const history = [];
   const sockets = new Set();
+  // One gate per server: every browser context in a batch contends on it.
+  const gate = new DetailGate(scenario.detailConcurrency ?? null);
   const server = http.createServer(async (request, response) => {
-    const start = performance.now();
+    const arrivedMs = performance.now();
     let pathname;
     try {
       pathname = new URL(request.url, 'http://127.0.0.1').pathname;
@@ -63,24 +65,44 @@ export async function serveBuild(root, scenario) {
       send(response, 400, 'text/plain', Buffer.from('Invalid URL'));
       return;
     }
+    const user = request.headers['x-lab-user'] ? String(request.headers['x-lab-user']) : null;
+    const controller = new AbortController();
+    request.once('close', () => controller.abort());
     const record = {
       method: request.method,
       path: pathname,
       status: null,
-      startedMs: start,
+      // startedMs is kept for legacy single-user reports and equals arrival time.
+      startedMs: arrivedMs,
       finishedMs: null,
       bytes: null,
+      user,
+      arrivedMs,
+      processingStartedMs: null,
+      detailPhase: null,
+      queued: false,
+      waited: false,
+      running: false,
+      aborted: false,
+      abortStage: null,
     };
     history.push(record);
+    let settled = false;
     response.once('finish', () => {
+      settled = true;
       record.finishedMs = performance.now();
       record.status = response.statusCode;
       record.bytes = Number(response.getHeader('content-length') ?? 0);
     });
     response.once('close', () => {
-      if (record.status === null) {
+      if (settled) return;
+      record.aborted = true;
+      record.finishedMs = performance.now();
+      if (record.detailPhase === 'detail') {
+        record.abortStage = gate.abort(record);
+      } else {
+        record.abortStage = 'idle';
         record.status = 'aborted';
-        record.finishedMs = performance.now();
       }
     });
     try {
@@ -99,8 +121,20 @@ export async function serveBuild(root, scenario) {
           json(response, 404, {error: 'order not found'});
           return;
         }
-        if (scenario.detailDelayMs) await delay(scenario.detailDelayMs);
-        json(response, 200, orderDetail(order));
+        record.detailPhase = 'detail';
+        // Contend for the bounded worker pool. Queued requests do not consume
+        // capacity until the gate hands them a worker.
+        await gate.acquire(record);
+        record.queued = record.waited;
+        try {
+          if (scenario.detailDelayMs) {
+            await cancellableDelay(scenario.detailDelayMs, controller.signal);
+          }
+          if (response.writableEnded) return;
+          json(response, 200, orderDetail(order));
+        } finally {
+          gate.release(record);
+        }
         return;
       }
       if (pathname === '/favicon.ico') {
@@ -123,6 +157,11 @@ export async function serveBuild(root, scenario) {
       if (compressed) headers['Content-Encoding'] = 'gzip';
       send(response, 200, mimeTypes[asset.info.type], compressed ? asset.gzip : asset.body, cache, headers);
     } catch (error) {
+      if (error?.code === 'QUEUE_ABORT' || error?.code === 'PROCESS_ABORT') {
+        record.status = 'aborted';
+        if (!response.destroyed) response.destroy();
+        return;
+      }
       if (!response.headersSent) {
         json(response, 400, {error: 'request could not be processed'});
       } else {
@@ -142,6 +181,7 @@ export async function serveBuild(root, scenario) {
     origin: 'http://127.0.0.1:' + server.address().port,
     manifest,
     history,
+    gate,
     orders,
     async close() {
       const closed = new Promise(resolve => server.close(resolve));

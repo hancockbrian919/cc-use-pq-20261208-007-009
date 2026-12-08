@@ -89,7 +89,13 @@ function fillSelect(id, entries) {
 }
 
 async function json(path) {
-  const response = await fetch(path);
+  // The load laboratory may inject a bounded detail wait so an entrepreneur
+  // timing out closes the request instead of holding service capacity.
+  const timeoutMs = path.startsWith('/api/orders/')
+    ? Number(window.MARKET_DETAIL_TIMEOUT_MS) || 0
+    : 0;
+  const init = timeoutMs ? {signal: AbortSignal.timeout(timeoutMs)} : undefined;
+  const response = await fetch(path, init);
   if (!response.ok) throw new Error('请求失败 ' + response.status);
   return response.json();
 }
@@ -113,9 +119,10 @@ async function showDetail(id) {
       mark('detail-ready');
     }
   } catch (error) {
-    panel.replaceChildren(node('p', error.message));
-    setStatus('详情加载失败', 'error');
-    mark('detail-error');
+    const timedOut = error.name === 'TimeoutError' || error.name === 'AbortError';
+    panel.replaceChildren(node('p', timedOut ? '详情等待超时，已退出。' : error.message));
+    setStatus(timedOut ? '详情等待超时' : '详情加载失败', 'error');
+    mark(timedOut ? 'detail-timeout' : 'detail-error');
   } finally {
     setBusy(false);
   }

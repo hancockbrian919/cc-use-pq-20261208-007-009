@@ -1,0 +1,35 @@
+{
+  "scenarios": [
+    {
+      "name": "community-light",
+      "orderCount": 320,
+      "actions": ["filter", "detail"],
+      "latencyMs": 15,
+      "bandwidthKbps": 10000,
+      "samples": 1,
+      "users": 3,
+      "detailConcurrency": 4,
+      "detailDelayMs": 120,
+      "userSectors": ["culture", "industry", "commerce"]
+    },
+    {
+      "name": "community-queue",
+      "orderCount": 480,
+      "actions": ["filter", "detail"],
+      "latencyMs": 15,
+      "bandwidthKbps": 10000,
+      "samples": 1,
+      "users": 6,
+      "detailConcurrency": 2,
+      "detailDelayMs": 240,
+      "detailTimeoutMs": 2600,
+      "userSectors": ["culture", "industry", "commerce", "public"]
+    }
+  ],
+  "budgets": {
+    "detailMs": 4000,
+    "queueWaitMs": 3000,
+    "maxQueueDepth": 12,
+    "timedOutUsers": 0
+  }
+}

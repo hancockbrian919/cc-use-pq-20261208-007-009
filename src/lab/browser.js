@@ -1,25 +1,13 @@
-import {chromium} from 'playwright-core';
-import {access} from 'node:fs/promises';
 import {selectOrders} from '../market/catalog.js';
 import {serveBuild} from './server.js';
 import {CoverageRecorder, validateCoverage} from './coverage.js';
 import {buildMeasurement} from './measurements.js';
+import {
+  chromiumPath, launchBrowser, mustEqual, observeRows, configureEmulation,
+  collectTrace, identityRoute,
+} from './browser-base.js';
 
-export const chromiumPath = '/ms-playwright/chromium-1194/chrome-linux/chrome';
-
-function mustEqual(actual, expected, description) {
-  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-    throw new Error(description + ': expected ' + JSON.stringify(expected) + ', received ' + JSON.stringify(actual));
-  }
-}
-
-async function observeRows(page) {
-  const grid = page.locator('#results');
-  return {
-    count: Number(await grid.getAttribute('data-count')),
-    ids: await grid.locator('article').evaluateAll(rows => rows.map(row => row.dataset.order)),
-  };
-}
+export {chromiumPath, launchBrowser};
 
 async function runFilter(page, scenario, orders) {
   await page.locator('#sector').selectOption(scenario.sector);
@@ -57,68 +45,19 @@ async function runComparison(page, filtered) {
   return ids;
 }
 
-async function configurePage(context, page, scenario) {
-  const session = await context.newCDPSession(page);
-  await session.send('Network.enable');
-  await session.send('Network.setCacheDisabled', {cacheDisabled: true});
-  await session.send('Network.emulateNetworkConditions', {
-    offline: false,
-    latency: scenario.latencyMs,
-    downloadThroughput: scenario.bandwidthKbps * 1000 / 8,
-    uploadThroughput: scenario.bandwidthKbps * 1000 / 8,
-  });
-  await session.send('Emulation.setCPUThrottlingRate', {rate: scenario.cpuRate});
-  await page.addInitScript(() => {
-    performance.setResourceTimingBufferSize(5000);
-    window.marketLongTasks = [];
-    new PerformanceObserver(list => {
-      for (const entry of list.getEntries()) {
-        window.marketLongTasks.push({startTime: entry.startTime, duration: entry.duration});
-      }
-    }).observe({type: 'longtask', buffered: true});
-  });
-  return session;
-}
-
-async function collect(page) {
-  // Allow observer delivery and painting after the last committed interaction.
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  return page.evaluate(() => ({
-    marks: performance.getEntriesByType('mark').map(entry => ({
-      name: entry.name,
-      startTime: entry.startTime,
-    })),
-    resources: performance.getEntriesByType('resource').map(entry => entry.toJSON()),
-    navigation: performance.getEntriesByType('navigation')[0].toJSON(),
-    longTasks: window.marketLongTasks,
-  }));
-}
-
-export async function launchBrowser() {
-  await access(chromiumPath);
-  return chromium.launch({
-    executablePath: chromiumPath,
-    headless: true,
-    args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-background-networking'],
-    timeout: 15000,
-  });
-}
-
+// Single-user sample: a dedicated server and a fresh cache-disabled context.
 export async function executeSample(browser, root, scenario, sample) {
   const server = await serveBuild(root, scenario);
   let context;
   try {
     context = await browser.newContext({viewport: scenario.viewport, serviceWorkers: 'block'});
-    await context.route('**/*', route => {
-      const url = new URL(route.request().url());
-      return url.origin === server.origin ? route.continue() : route.abort();
-    });
+    await identityRoute(context, server.origin, 'single-user');
     const page = await context.newPage();
     page.setDefaultTimeout(12000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('requestfailed', request => errors.push(request.url() + ': ' + request.failure()?.errorText));
-    const session = await configurePage(context, page, scenario);
+    const session = await configureEmulation(context, page, scenario);
     const recorder = new CoverageRecorder(session, server.origin, server.manifest);
     await recorder.start();
     const response = await page.goto(server.origin, {waitUntil: 'domcontentloaded'});
@@ -137,7 +76,7 @@ export async function executeSample(browser, root, scenario, sample) {
       if (action === 'compare') observed.comparisonIds = await runComparison(page, observed.filtered);
       coverage.push(await recorder.capture(action));
     }
-    const raw = await collect(page);
+    const raw = await collectTrace(page);
     await recorder.stop();
     validateCoverage(coverage, server.manifest, scenario.actions);
     if (errors.length) throw new Error('browser failures: ' + errors.join('; '));
